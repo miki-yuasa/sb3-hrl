@@ -40,6 +40,7 @@ class PrimitiveStepPPO(PPO):
     """
 
     _primitive_step_aware: bool = True
+    _episode_primitive_steps: np.ndarray | None = None
 
     policy_aliases: ClassVar[dict[str, type[BasePolicy]]] = {
         "MlpPolicy": ActorCriticPolicy,
@@ -115,12 +116,22 @@ class PrimitiveStepPPO(PPO):
         rollout_buffer: RolloutBuffer,
         n_rollout_steps: int,
     ) -> bool:
-        assert self._last_obs is not None, "No previous observation was provided"
+
+        if self._last_obs is None:
+            raise RuntimeError("No previous observation was provided")
         self.policy.set_training_mode(False)
 
         primitive_steps = 0
         macro_steps = 0
-        episode_primitive_steps = np.zeros(env.num_envs, dtype=np.int64)
+        if (
+            self._episode_primitive_steps is None
+            or self._episode_primitive_steps.shape != (env.num_envs,)
+        ):
+            self._episode_primitive_steps = np.zeros(
+                env.num_envs, dtype=np.int64
+            )
+        episode_primitive_steps = self._episode_primitive_steps
+        episode_primitive_steps[self._last_episode_starts] = 0
         new_obs = self._last_obs
         dones = np.zeros(env.num_envs, dtype=bool)
         rollout_buffer.reset()
@@ -146,10 +157,14 @@ class PrimitiveStepPPO(PPO):
             clipped_actions = actions_np
             if isinstance(self.action_space, spaces.Box):
                 if self.policy.squash_output:
-                    clipped_actions = self.policy.unscale_action(clipped_actions)
+                    clipped_actions = self.policy.unscale_action(
+                        clipped_actions
+                    )
                 else:
                     clipped_actions = np.clip(
-                        actions_np, self.action_space.low, self.action_space.high
+                        actions_np,
+                        self.action_space.low,
+                        self.action_space.high,
                     )
 
             new_obs, rewards, dones, infos = env.step(clipped_actions)
@@ -177,7 +192,9 @@ class PrimitiveStepPPO(PPO):
                 return False
 
             # ProgressBarCallback already added n_envs; add the primitive delta.
-            self._adjust_progress_bar(callback, primitive_increment - env.num_envs)
+            self._adjust_progress_bar(
+                callback, primitive_increment - env.num_envs
+            )
 
             self._update_info_buffer(infos, dones)
             macro_steps += 1
@@ -195,7 +212,9 @@ class PrimitiveStepPPO(PPO):
                         infos[idx]["terminal_observation"]
                     )[0]
                     with th.no_grad():
-                        terminal_value = self.policy.predict_values(terminal_obs)[0]  # type: ignore[arg-type]
+                        terminal_value = self.policy.predict_values(
+                            terminal_obs
+                        )[0]  # type: ignore[arg-type]
                     rewards[idx] += self.gamma * terminal_value
 
             rollout_buffer.add(
@@ -210,15 +229,21 @@ class PrimitiveStepPPO(PPO):
             self._last_episode_starts = dones
 
         with th.no_grad():
-            values = self.policy.predict_values(obs_as_tensor(new_obs, self.device))  # type: ignore[arg-type]
+            values = self.policy.predict_values(
+                obs_as_tensor(new_obs, self.device)
+            )  # type: ignore[arg-type]
 
-        rollout_buffer.compute_returns_and_advantage(last_values=values, dones=dones)
+        rollout_buffer.compute_returns_and_advantage(
+            last_values=values, dones=dones
+        )
 
         callback.update_locals(locals())
         callback.on_rollout_end()
 
         self.logger.record("rollout/primitive_steps_collected", primitive_steps)
-        self.logger.record("rollout/macro_steps_collected", macro_steps * env.num_envs)
+        self.logger.record(
+            "rollout/macro_steps_collected", macro_steps * env.num_envs
+        )
 
         return True
 
