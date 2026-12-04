@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 from unittest import mock
 
 import gymnasium as gym
@@ -10,7 +10,6 @@ import numpy as np
 from absl.testing import absltest
 from gymnasium import spaces
 from stable_baselines3.common.base_class import BaseAlgorithm
-from typing_extensions import override
 
 from sb3_hrl.option.options import BaseOption
 from sb3_hrl.option.vis import record_option_replay
@@ -43,7 +42,9 @@ class _MockRenderEnv(gym.Env[np.ndarray, int]):
         return np.zeros(2, dtype=np.float32), {}
 
     @override
-    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+    def step(
+        self, action: int
+    ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         self.step_count += 1
         obs = np.full(2, float(self.step_count), dtype=np.float32)
         done = self.step_count >= 10
@@ -82,6 +83,28 @@ class _FixedDurationOption(BaseOption):
         self._current_step = 0
 
 
+class _StubPolicy:
+    """A minimal policy stub returning a fixed discrete action."""
+
+    def __init__(self, action: int = 0) -> None:
+        self.action = action
+
+    def predict(self, obs: Any, deterministic: bool = True) -> tuple[int, None]:
+        del obs, deterministic
+        return self.action, None
+
+
+class _CountingPolicyLoader:
+    """A policy loader stub counting lazy load invocations."""
+
+    load_count: int = 0
+
+    @classmethod
+    def load(cls, action: int = 0) -> _StubPolicy:
+        cls.load_count += 1
+        return _StubPolicy(action=action)
+
+
 class OptionVisTest(absltest.TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -111,7 +134,9 @@ class OptionVisTest(absltest.TestCase):
             options=[option],
             include_random_option=False,
         )
-        mock_model = mock.create_autospec(BaseAlgorithm, instance=True, spec_set=True)
+        mock_model = mock.create_autospec(
+            BaseAlgorithm, instance=True, spec_set=True
+        )
         mock_model.predict.return_value = (0, None)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -128,6 +153,36 @@ class OptionVisTest(absltest.TestCase):
             self.assertGreater(save_path.stat().st_size, 0)
             # Wrapper should have been reset to record_render_frames=False.
             self.assertFalse(wrapped.record_render_frames)
+
+    def test_meta_controller_preserves_eager_policy_and_detaches_lazy_policy(
+        self,
+    ) -> None:
+        _CountingPolicyLoader.load_count = 0
+        eager_opt: BaseOption[Any, Any] = BaseOption(policy=_StubPolicy(0))
+        lazy_opt: BaseOption[Any, Any] = BaseOption(
+            policy_cls=_CountingPolicyLoader,
+            policy_kwargs={"action": 1},
+        )
+        wrapped = MetaControllerEnvWrapper(
+            env=self.base_env,
+            options=[eager_opt, lazy_opt],
+            max_option_steps=2,
+            include_random_option=False,
+        )
+        wrapped.reset()
+        wrapped.step(0)
+        wrapped.step(0)
+        wrapped.step(1)
+        wrapped.step(1)
+
+        self.assertEqual(
+            (
+                eager_opt.policy is not None,
+                lazy_opt.policy is None,
+                _CountingPolicyLoader.load_count,
+            ),
+            (True, True, 2),
+        )
 
 
 if __name__ == "__main__":

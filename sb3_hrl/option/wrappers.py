@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
-from typing import Any, Generic, Literal, SupportsFloat, cast
+from typing import Any, Generic, Literal, SupportsFloat, cast, override
 
 import gymnasium as gym
 import numpy as np
@@ -17,7 +17,6 @@ from gymnasium.core import (
     WrapperObsType,
 )
 from gymnasium.utils import RecordConstructorArgs
-from typing_extensions import override
 
 from sb3_hrl.typing import SB3ObsType
 
@@ -43,7 +42,7 @@ class SubpolicyTrainingWrapper(
         object defines ``termination_condition(obs) -> bool``, it is used.
         Otherwise, option termination is disabled.
 
-    Notes
+    Notes:
     -----
     Typical SB3 usage:
 
@@ -92,7 +91,9 @@ class SubpolicyTrainingWrapper(
                 "Call reset() before step() in SubpolicyTrainingWrapper."
             )
 
-        next_obs, external_reward, terminated, truncated, info = self.env.step(action)
+        next_obs, external_reward, terminated, truncated, info = self.env.step(
+            action
+        )
         intrinsic = float(
             self._intrinsic_reward.intrinsic_reward(
                 self._last_obs,
@@ -217,7 +218,7 @@ class MetaControllerEnvWrapper(
     max_option_steps : int, default=50
         Optional safety cap on primitive steps executed by one option.
 
-    Notes
+    Notes:
     -----
     Typical SB3 usage:
 
@@ -273,15 +274,21 @@ class MetaControllerEnvWrapper(
                 )
             )
         if len(final_options) == 0:
-            raise ValueError("MetaControllerEnvWrapper requires at least one option.")
+            raise ValueError(
+                "MetaControllerEnvWrapper requires at least one option."
+            )
 
         self.options: list[BaseOption] = final_options
         if capture_primitive_transitions is None:
             capture_primitive_transitions = reward_type == "intra_option"
-        self.capture_primitive_transitions: bool = bool(capture_primitive_transitions)
+        self.capture_primitive_transitions: bool = bool(
+            capture_primitive_transitions
+        )
 
         self.observation_space: spaces.Space = (
-            self._build_observation_space_with_step_count(self.env.observation_space)
+            self._build_observation_space_with_step_count(
+                self.env.observation_space
+            )
             if include_step_count_in_obs
             else self.env.observation_space
         )
@@ -290,9 +297,10 @@ class MetaControllerEnvWrapper(
         self._last_obs: SB3ObsType | None = None
         self._episode_primitive_steps: int = 0
 
-    def _add_step_count_to_obs(self, obs: SB3ObsType, policy_step: int) -> SB3ObsType:
+    def _add_step_count_to_obs(
+        self, obs: SB3ObsType, policy_step: int
+    ) -> SB3ObsType:
         """Add normalized low-level policy step count to dict observations."""
-
         denom = max(1, self.max_option_steps)
         step_ratio = np.float32(policy_step / denom)
         step_count = np.array([step_ratio], dtype=np.float32)
@@ -322,10 +330,9 @@ class MetaControllerEnvWrapper(
                 observation=observation_space,
                 step_count=step_count_space,
             )
-        else:
-            spaces_dict = dict(observation_space.spaces)
-            spaces_dict["step_count"] = step_count_space
-            return spaces.Dict(spaces_dict)
+        spaces_dict = dict(observation_space.spaces)
+        spaces_dict["step_count"] = step_count_space
+        return spaces.Dict(spaces_dict)
 
     def reset(self, **kwargs: Any) -> tuple[SB3ObsType, dict[str, Any]]:
         """Reset wrapped env and internal observation cache."""
@@ -335,7 +342,9 @@ class MetaControllerEnvWrapper(
         self._episode_primitive_steps = 0
         return obs, info
 
-    def step(self, action: int) -> tuple[SB3ObsType, float, bool, bool, dict[str, Any]]:
+    def step(
+        self, action: int
+    ) -> tuple[SB3ObsType, float, bool, bool, dict[str, Any]]:
         """Execute one selected option and return one macro transition."""
         self.reset_render_frames()
         if self._last_obs is None:
@@ -343,7 +352,9 @@ class MetaControllerEnvWrapper(
                 "Call reset() before step() in MetaControllerEnvWrapper."
             )
         if not self.action_space.contains(action):
-            raise ValueError("Action index out of range for MetaControllerEnvWrapper.")
+            raise ValueError(
+                "Action index out of range for MetaControllerEnvWrapper."
+            )
 
         option = self.options[int(action)]
         current_obs = self._last_obs
@@ -412,7 +423,9 @@ class MetaControllerEnvWrapper(
             if terminated or truncated or option_terminated or option_truncated:
                 break
 
-        if option_terminated or option_truncated:
+        if (
+            option_terminated or option_truncated
+        ) and option.has_policy_factory():
             option.remove_policy()
 
         self._last_obs = obs
@@ -450,7 +463,7 @@ class PrimitiveStepTimeLimit(
         Maximum number of primitive steps allowed per episode. Episode truncates when
         cumulative primitive steps >= max_episode_steps.
 
-    Notes
+    Notes:
     -----
     This wrapper should wrap MetaControllerEnvWrapper directly. Example:
 
@@ -475,7 +488,9 @@ class PrimitiveStepTimeLimit(
             f"max_episode_steps must be positive, got {max_episode_steps}"
         )
 
-        RecordConstructorArgs.__init__(self, max_episode_steps=max_episode_steps)
+        RecordConstructorArgs.__init__(
+            self, max_episode_steps=max_episode_steps
+        )
         Wrapper.__init__(self, env)
 
         self._max_episode_steps = max_episode_steps
@@ -497,7 +512,7 @@ class PrimitiveStepTimeLimit(
         action : int
             High-level action (option index).
 
-        Returns
+        Returns:
         -------
         tuple
             (observation, reward, terminated, truncated, info) with truncated=True
