@@ -1,6 +1,7 @@
 """HIRO algorithm package."""
 
-from .hiro import HIRO, HIROReplayBuffer
+from .buffers import HIROReplayBuffer
+from .hiro import HIRO
 from .policies import SubgoalProjectionWrapper
 
 __all__ = ["HIRO", "HIROReplayBuffer", "SubgoalProjectionWrapper"]
