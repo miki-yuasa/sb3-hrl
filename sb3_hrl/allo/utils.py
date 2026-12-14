@@ -2,49 +2,58 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
+import math
+import pathlib
+from collections.abc import Mapping
 from typing import Any
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-from stable_baselines3.common.callbacks import (
-    BaseCallback,
-    CheckpointCallback,
-    EvalCallback,
-)
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common import callbacks, vec_env
 from tqdm.rich import tqdm
+
+_EVAL_PASSTHROUGH_KEYS = frozenset(
+    {
+        "callback_on_new_best",
+        "callback_after_eval",
+        "n_eval_episodes",
+        "deterministic",
+        "render",
+        "warn",
+    }
+)
 
 
 class _DummyLossEvalEnv(gym.Env[np.ndarray, int]):
-    """Minimal dummy environment satisfying VecEnv interface for LossEvalCallback."""
+    """Minimal dummy environment for LossEvalCallback."""
 
     def __init__(self) -> None:
         super().__init__()
         self.action_space = spaces.Discrete(1)
-        self.observation_space = spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
+        self.observation_space = spaces.Box(
+            -1.0, 1.0, shape=(1,), dtype=np.float32
+        )
 
     def reset(
         self,
         *,
         seed: int | None = None,
-        options: dict[str, Any] | None = None,
+        options: Mapping[str, Any] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         super().reset(seed=seed)
+        del options
         return np.zeros((1,), dtype=np.float32), {}
 
-    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+    def step(
+        self, action: int
+    ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         del action
         return np.zeros((1,), dtype=np.float32), 0.0, True, False, {}
 
 
-class ALLOProgressBarCallback(BaseCallback):
-    """Progress bar callback for ALLO offline representation training.
-
-    Displays a rich tqdm progress bar tracking offline optimization epochs.
-    """
+class ALLOProgressBarCallback(callbacks.BaseCallback):
+    """Progress bar callback tracking offline ALLO optimization epochs."""
 
     pbar: tqdm
 
@@ -52,14 +61,16 @@ class ALLOProgressBarCallback(BaseCallback):
         super().__init__()
         if tqdm is None:
             raise ImportError(
-                "You must install tqdm and rich to use ALLOProgressBarCallback: "
+                "Install tqdm and rich to use ALLOProgressBarCallback: "
                 "`pip install stable-baselines3[extra]`"
             )
 
     def _on_training_start(self) -> None:
         total_steps = int(self.locals["total_timesteps"])
         current_steps = int(self.model.num_timesteps)
-        self.pbar = tqdm(total=max(total_steps - current_steps, 0))
+        self.pbar = tqdm(
+            total=max(total_steps - current_steps, 0), mininterval=0.25
+        )
 
     def _on_step(self) -> bool:
         self.pbar.update(1)
@@ -70,70 +81,44 @@ class ALLOProgressBarCallback(BaseCallback):
         self.pbar.close()
 
 
-class LossEvalCallback(EvalCallback):
-    """Evaluation callback that tracks representation loss and saves the best model.
-
-    Evaluates the offline representation loss rather than external environment
-    rewards, smoothing metrics across a recent step window to mitigate batch
-    variance before saving `best_model.zip`.
-
-    Parameters
-    ----------
-    eval_env : Any, optional
-        Unused environment handle, accepted for API compatibility with SB3
-        `EvalCallback`.
-    best_model_save_path : str | Path | None, default=None
-        Directory where `best_model.zip` will be saved on improvement.
-    log_path : str | Path | None, default=None
-        Directory where `evaluations.npz` containing evaluation history will be
-        persisted.
-    eval_freq : int, default=10_000
-        Evaluation frequency in gradient steps.
-    metric : str, default="loss/total"
-        Metric key to minimize (e.g. `"loss/total"`, `"loss/graph"`, or
-        `"diagnostics/mean_constraint"`).
-    verbose : int, default=1
-        Verbosity level (0: silent, 1: console notices on new best loss).
-    """
+class LossEvalCallback(callbacks.EvalCallback):
+    """Evaluation callback tracking ALLO loss and saving best checkpoints."""
 
     def __init__(
         self,
         eval_env: Any = None,
-        best_model_save_path: str | Path | None = None,
-        log_path: str | Path | None = None,
+        best_model_save_path: str | pathlib.Path | None = None,
+        log_path: str | pathlib.Path | None = None,
         eval_freq: int = 10_000,
         metric: str = "loss/total",
         verbose: int = 1,
         **kwargs: Any,
     ) -> None:
         if eval_env is None:
-            eval_env = DummyVecEnv([_DummyLossEvalEnv])
+            eval_env = vec_env.DummyVecEnv([_DummyLossEvalEnv])
+        forwarded = {
+            k: v for k, v in kwargs.items() if k in _EVAL_PASSTHROUGH_KEYS
+        }
         super().__init__(
             eval_env=eval_env,
-            best_model_save_path=str(best_model_save_path)
-            if best_model_save_path is not None
-            else None,
+            best_model_save_path=(
+                str(best_model_save_path)
+                if best_model_save_path is not None
+                else None
+            ),
             log_path=str(log_path) if log_path is not None else None,
             eval_freq=eval_freq,
             verbose=verbose,
-            **{
-                k: v
-                for k, v in kwargs.items()
-                if k
-                in {
-                    "callback_on_new_best",
-                    "callback_after_eval",
-                    "n_eval_episodes",
-                    "deterministic",
-                    "render",
-                    "warn",
-                }
-            },
+            **forwarded,
         )
         self.loss_best_model_save_path = (
-            Path(best_model_save_path) if best_model_save_path is not None else None
+            pathlib.Path(best_model_save_path)
+            if best_model_save_path is not None
+            else None
         )
-        self.loss_log_path = Path(log_path) if log_path is not None else None
+        self.loss_log_path = (
+            pathlib.Path(log_path) if log_path is not None else None
+        )
         self.metric = str(metric)
         self.best_loss = float("inf")
         self.last_eval_timesteps = 0
@@ -143,11 +128,7 @@ class LossEvalCallback(EvalCallback):
         self._evaluations_losses: list[float] = []
 
     def _extract_metric(self) -> float | None:
-        """Extract current loss metric from locals or model logger.
-
-        Returns:
-            Extracted floating-point loss scalar, or None if unavailable.
-        """
+        """Extract current loss scalar from loop locals or model logger."""
         stats = self.locals.get("stats")
         if isinstance(stats, dict) and self.metric in stats:
             try:
@@ -155,43 +136,35 @@ class LossEvalCallback(EvalCallback):
             except (TypeError, ValueError):
                 pass
 
-        if hasattr(self.model, "logger") and self.model.logger is not None:
-            name_to_val = getattr(self.model.logger, "name_to_value", {})
-            if self.metric in name_to_val:
+        if "_logger" in self.model.__dict__:
+            val_by_name = self.model.logger.name_to_value
+            if self.metric in val_by_name:
                 try:
-                    return float(name_to_val[self.metric])
+                    return float(val_by_name[self.metric])
                 except (TypeError, ValueError):
                     pass
-
         return None
 
     def _should_eval(self) -> bool:
-        """Determine whether evaluation should execute on this step.
-
-        Returns:
-            True if evaluation condition is satisfied.
-        """
+        """Return whether an evaluation check should run on this step."""
         if self.eval_freq <= 0:
             return False
         timestep_triggered = (
             self.num_timesteps > 0
-            and (self.num_timesteps - self.last_eval_timesteps) >= self.eval_freq
+            and (self.num_timesteps - self.last_eval_timesteps)
+            >= self.eval_freq
         )
         call_triggered = self.n_calls > 0 and self.n_calls % self.eval_freq == 0
         return timestep_triggered or call_triggered
 
     def _evaluate_and_save(self, loss_val: float) -> None:
-        """Record evaluation loss, update best score, and save checkpoint.
-
-        Args:
-            loss_val: Mean loss over the evaluation window.
-        """
+        """Record evaluation loss, update best score, and persist artifacts."""
         self.last_eval_timesteps = self.num_timesteps
         self.eval_idx += 1
         self._evaluations_timesteps.append(self.num_timesteps)
         self._evaluations_losses.append(loss_val)
 
-        if hasattr(self.model, "logger") and self.model.logger is not None:
+        if "_logger" in self.model.__dict__:
             self.logger.record("eval/loss", loss_val)
             self.logger.record("eval/best_loss", min(self.best_loss, loss_val))
 
@@ -202,9 +175,10 @@ class LossEvalCallback(EvalCallback):
                     f"{loss_val:.6f} (previous: {self.best_loss:.6f})"
                 )
             self.best_loss = loss_val
-
             if self.loss_best_model_save_path is not None:
-                self.loss_best_model_save_path.mkdir(parents=True, exist_ok=True)
+                self.loss_best_model_save_path.mkdir(
+                    parents=True, exist_ok=True
+                )
                 save_dest = self.loss_best_model_save_path / "best_model"
                 self.model.save(str(save_dest))
                 if self.verbose >= 1:
@@ -214,24 +188,29 @@ class LossEvalCallback(EvalCallback):
             self.loss_log_path.mkdir(parents=True, exist_ok=True)
             np.savez(
                 self.loss_log_path / "evaluations.npz",
-                timesteps=np.asarray(self._evaluations_timesteps, dtype=np.int64),
+                timesteps=np.asarray(
+                    self._evaluations_timesteps, dtype=np.int64
+                ),
                 losses=np.asarray(self._evaluations_losses, dtype=np.float32),
             )
 
     def _on_step(self) -> bool:
-        loss_val = self._extract_metric()
-        if loss_val is not None and not np.isnan(loss_val):
-            self._recent_losses.append(loss_val)
+        should_record = self.locals.get("should_record")
+        if should_record is None or bool(should_record):
+            loss_val = self._extract_metric()
+            if loss_val is not None and not math.isnan(loss_val):
+                self._recent_losses.append(loss_val)
 
         if self._should_eval():
             if self._recent_losses:
                 current_loss = float(np.mean(self._recent_losses))
                 self._recent_losses.clear()
             else:
-                current_loss = loss_val if loss_val is not None else float("inf")
-
+                loss_now = self._extract_metric()
+                current_loss = (
+                    loss_now if loss_now is not None else float("inf")
+                )
             self._evaluate_and_save(current_loss)
-
         return True
 
     def _on_training_end(self) -> None:
@@ -241,31 +220,13 @@ class LossEvalCallback(EvalCallback):
             self._evaluate_and_save(final_loss)
 
 
-class ALLOCheckpointCallback(CheckpointCallback):
-    """Checkpoint callback supporting interval saves and training-end preservation.
-
-    Parameters
-    ----------
-    save_freq : int
-        Frequency of checkpointing in timesteps.
-    save_path : str | Path
-        Directory where model checkpoints will be stored.
-    name_prefix : str, default="ckpt"
-        Prefix for saved checkpoint files.
-    save_replay_buffer : bool, default=False
-        Whether to serialize the replay buffer.
-    save_vecnormalize : bool, default=False
-        Whether to serialize VecNormalize statistics.
-    save_on_training_end : bool, default=True
-        Whether to guarantee a checkpoint save upon completion of training.
-    verbose : int, default=0
-        Verbosity level.
-    """
+class ALLOCheckpointCallback(callbacks.CheckpointCallback):
+    """Checkpoint callback guaranteeing end-of-training preservation."""
 
     def __init__(
         self,
         save_freq: int,
-        save_path: str | Path,
+        save_path: str | pathlib.Path,
         name_prefix: str = "ckpt",
         save_replay_buffer: bool = False,
         save_vecnormalize: bool = False,
@@ -283,12 +244,20 @@ class ALLOCheckpointCallback(CheckpointCallback):
         self.save_on_training_end = bool(save_on_training_end)
 
     def _on_training_end(self) -> None:
-        if self.save_on_training_end and self.save_path is not None:
-            checkpoint_file = self._checkpoint_path(extension="zip")
-            if not os.path.exists(checkpoint_path := checkpoint_file):
-                self.model.save(checkpoint_path)
-                if self.verbose >= 1:
-                    print(f"Saved end-of-training checkpoint to {checkpoint_path}")
+        if not self.save_on_training_end or self.save_path is None:
+            return
+        checkpoint_file = self._checkpoint_path(extension="zip")
+        try:
+            with pathlib.Path(checkpoint_file).open("rb"):
+                return
+        except FileNotFoundError:
+            self.model.save(checkpoint_file)
+            if self.verbose >= 1:
+                print(f"Saved end-of-training checkpoint to {checkpoint_file}")
 
 
-__all__ = ["ALLOProgressBarCallback", "LossEvalCallback", "ALLOCheckpointCallback"]
+__all__ = [
+    "ALLOCheckpointCallback",
+    "ALLOProgressBarCallback",
+    "LossEvalCallback",
+]
